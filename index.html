@@ -659,9 +659,21 @@ function paintSourcing() {
   tb.innerHTML = `
     <div class="tip">Find people with these searches, save their profile as a PDF (LinkedIn: <b>More → Save to PDF</b>) or download the Naukri CV, then upload it in the Candidates tab for scoring.</div>
     ${block('Google X-ray (LinkedIn profiles)', s.xray, 'https://www.google.com/search?q=' + encodeURIComponent(s.xray || ''), 'Search Google', 'Free: finds public LinkedIn profiles through Google.')}
-    ${block('LinkedIn search', s.linkedin, 'https://www.linkedin.com/search/results/people/?keywords=' + encodeURIComponent(s.linkedin || ''), 'Open LinkedIn', 'Boolean string for LinkedIn people search (works best in Recruiter / Sales Navigator).')}
+    ${liQuick(v)}
+    ${block('LinkedIn Boolean (Recruiter / Sales Navigator)', s.linkedin, '', '', 'Long Boolean strings like this only work in LinkedIn Recruiter or Sales Navigator. Normal LinkedIn search returns nothing for them, so use the quick searches above.')}
     ${block('Naukri Resdex', s.naukri, '', '', 'Keywords, experience and locations for Naukri resume search.')}
     ${v.screeningQuestions && v.screeningQuestions.length ? `<div class="card"><div class="row between"><h2 style="margin:0">Phone-screen questions</h2><button class="btn sm" data-act="copy" data-text="${esc(v.screeningQuestions.map((q, i) => (i + 1) + '. ' + q).join('\n'))}">Copy all</button></div><ol class="ol" style="margin-top:10px">${v.screeningQuestions.map(q => `<li>${esc(q)}</li>`).join('')}</ol></div>` : ''}`;
+}
+
+/** Short LinkedIn people searches (title + city) — these work on a normal LinkedIn account. */
+function liQuick(v) {
+  const as = v.apolloSearch || {};
+  let titles = (as.titles && as.titles.length ? as.titles : [v.title.replace(/^[^–-]*[–-]\s*/, '') || v.title]).slice(0, 8);
+  const city = ((as.locations || [])[0] || v.location || '').split(',')[0].trim();
+  const items = titles.map(t => { const q = `"${t}"` + (city ? ' ' + city : ''); return `<a class="chip" style="text-decoration:none" href="https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(q)}&origin=GLOBAL_SEARCH_HEADER" target="_blank" rel="noopener">${esc(t)}${city ? ' · ' + esc(city) : ''} ↗</a>`; });
+  return `<div class="card" style="margin-bottom:12px"><h2 style="margin:0 0 4px">LinkedIn quick searches</h2>
+    <p class="muted small" style="margin-bottom:10px">Each one opens LinkedIn people search for one job title in ${esc(city || 'the role location')}. On the results page you can add filters such as Locations or Current company. Titles come from the Autopilot tab's search list.</p>
+    <div class="row" style="gap:8px">${items.join('')}</div></div>`;
 }
 
 /* ---------------- compare & export ---------------- */
