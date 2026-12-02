@@ -265,9 +265,9 @@ function route() {
   if (h[0] === 'settings') return renderSettings();
   if (h[0] === 'new') { closeDrawer(true); return renderNew(); }
   if (h[0] === 'v' && h[1]) {
-    const tab = ['candidates', 'autopilot', 'scorecard', 'sourcing'].includes(h[2]) ? h[2] : 'candidates';
+    const tab = h[2] === 'channels' ? 'autopilot' : ['candidates', 'autopilot', 'scorecard', 'sourcing'].includes(h[2]) ? h[2] : 'candidates';
     const cid = h[2] === 'c' ? h[3] : null;
-    return openVacancy(h[1], cid ? 'candidates' : tab, cid);
+    return openVacancy(h[1], cid ? (S.vacancy && S.vacancy.id === h[1] ? S.tab : 'candidates') : tab, cid);
   }
   closeDrawer(true);
   renderHome();
@@ -331,6 +331,7 @@ async function openVacancy(id, tab, cid) {
       const [v, c] = await Promise.all([api('getVacancy', { id }), api('listCandidates', { vacancyId: id })]);
       if (!location.hash.includes(id)) return;
       S.vacancy = v; S.candidates = c; LS.set('cands_' + id, c);
+      if (c.some(x => x.pending)) setTimeout(() => scorePendingLoop(id), 50);
     } catch (e) { if (!S.vacancy) { $('#view').innerHTML = `<a href="#/" class="small">← Vacancies</a><div class="err">${esc(e.message)}</div>`; return; } toast(e.message); }
   }
   paintVacancy();
@@ -350,7 +351,7 @@ function paintVacancy() {
       <a class="tab ${S.tab === 'sourcing' ? 'on' : ''}" href="#/v/${id}/sourcing" style="text-decoration:none">Sourcing</a>
     </div>
     <div id="tabbody"></div>`;
-  if (S.tab === 'scorecard') paintScorecard(); else if (S.tab === 'sourcing') paintSourcing(); else if (S.tab === 'autopilot') paintAutopilot(); else paintCandidates();
+  if (S.tab === 'scorecard') paintScorecard(); else if (S.tab === 'sourcing') paintSourcing(); else if (S.tab === 'autopilot') paintAutopilot(); else if (S.tab === 'channels') paintChannels(); else paintCandidates();
 }
 
 /* ---------------- candidates tab ---------------- */
@@ -372,6 +373,7 @@ function paintCandidates() {
     <div class="drop" id="drop"><b>Drop CVs here</b> or <button class="btn sm pri" data-act="pickCV">Upload CVs</button> <button class="btn sm" data-act="pasteCV">Paste text</button>
       <div class="tiny muted" style="margin-top:6px">PDF, Word, text or photos · several at once · tip: on LinkedIn open a profile → <b>More → Save to PDF</b>, then upload it here</div></div>
     <div class="queue">${S.queue.map(q => `<div class="qitem">${q.state === 'working' ? '<span class="spin"></span>' : q.state === 'done' ? '✅' : q.state === 'error' ? '⚠️' : '⏳'}<span class="nm">${esc(q.name)}${q.state === 'error' ? ` — <span style="color:var(--red)">${esc(q.error)}</span>` : q.state === 'working' ? ' — reading & scoring…' : ''}</span>${q.state === 'error' ? `<button class="btn sm" data-act="retry" data-id="${q.id}">Retry</button><button class="btn sm ghost" data-act="dropq" data-id="${q.id}">✕</button>` : ''}</div>`).join('')}</div>
+    ${sourceSummary()}
     <div class="chips">${['All'].concat(STATUSES).map(s => `<button class="chip ${S.filter === s ? 'on' : ''}" data-act="filter" data-v="${s}">${s}<span class="n">${counts[s] || 0}</span></button>`).join('')}</div>
     <div class="toolbar">
       <input class="in" style="flex:1;min-width:160px;max-width:320px;padding:8px 12px" placeholder="Search name, company, skill…" value="${esc(S.q)}" data-in="q">
@@ -390,7 +392,9 @@ function candRow(c) {
   if (f.mustHaveUnmet && f.mustHaveUnmet.length) flags.push(`<span class="pill r">Must-have gap</span>`);
   if (f.redFlagCount) flags.push(`<span class="pill a">${f.redFlagCount} red flag${f.redFlagCount > 1 ? 's' : ''}</span>`);
   if (c.duplicateOf) flags.push('<span class="pill a">Possible duplicate</span>');
-  if (c.source && c.source.indexOf('Apollo') === 0) flags.push('<span class="pill">Apollo</span>');
+  if (c.pending) flags.push('<span class="pill b">Scoring…</span>');
+  if (c.scoreError && !c.pending) flags.push(`<span class="pill r" title="${esc(c.scoreError)}">Not scored</span>`);
+  const ch = channelOf(c); if (ch && ch !== 'CV upload') flags.push(`<span class="pill">${esc(ch)}</span>`);
   const o = c.outreach || {};
   if (o.state === 'ready') flags.push('<span class="pill a">Ready to contact</span>');
   if (o.lastReplyAt) flags.push('<span class="pill g">Replied</span>');
@@ -452,8 +456,10 @@ function openDrawer(cid) {
 }
 function closeDrawer(silent) {
   $('#drawer').classList.remove('on'); $('#scrim').classList.remove('on'); document.body.style.overflow = '';
-  if (!silent && S.vacancy && /\/c\//.test(location.hash)) history.replaceState(null, '', '#/v/' + S.vacancy.id + '/candidates');
+  const wasOpen = S.openId;
+  if (!silent && S.vacancy && /\/c\//.test(location.hash)) history.replaceState(null, '', '#/v/' + S.vacancy.id + '/' + (S.tab || 'candidates'));
   S.openId = null;
+  if (!silent && wasOpen && S.vacancy && $('#tabbody')) { const y = window.scrollY; paintVacancy(); window.scrollTo(0, y); }
 }
 function waNum(ph) { let d = String(ph || '').replace(/\D/g, ''); if (d.length === 10) d = '91' + d; if (d.length === 11 && d[0] === '0') d = '91' + d.slice(1); return d; }
 function paintDrawer() {
@@ -478,6 +484,7 @@ function paintDrawer() {
       <a class="btn" ${c.fileUrl ? `href="${esc(c.fileUrl)}" target="_blank" rel="noopener"` : 'disabled'}>📄<span>CV</span></a>
       ${p.linkedinUrl ? `<a class="btn" href="${esc(liUrl(p.linkedinUrl))}" target="_blank" rel="noopener">🔗<span>LinkedIn</span></a>` : ''}
     </div>
+    ${/WorkIndia/.test(c.source || '') && !p.phone ? `<div class="warn">WorkIndia hides contact details until you unlock this candidate in your WorkIndia employer account. After unlocking, tap <b>Edit</b> under Profile and add the number.</div>` : ''}
     ${c.apolloId && !p.phone ? `<div style="margin:-4px 0 10px"><button class="btn sm" data-act="revealPhone">Get mobile number from Apollo</button> <span class="tiny muted">uses about 8 Apollo credits if found</span></div>` : ''}
     <h3>Status</h3>
     <div class="seg">${STATUSES.map(s => `<button class="${(c.status || 'New') === s ? 'on' : ''}" data-act="setStatus" data-v="${s}">${s}</button>`).join('')}</div>
@@ -508,17 +515,117 @@ function replaceCand(c) {
   LS.set('cands_' + S.vacancy.id, S.candidates);
 }
 
+/* ---------------- channels ---------------- */
+function channelOf(c) {
+  if (c.channel) return c.channel;
+  const s = c.source || '';
+  if (/^Apollo/.test(s)) return 'Apollo';
+  if (/^Pasted/.test(s)) return 'Pasted text';
+  return s || 'CV upload';
+}
+function sourceSummary() {
+  if (S.candidates.length < 2) return '';
+  const m = {};
+  S.candidates.forEach(c => { const k = channelOf(c); (m[k] = m[k] || []).push(c); });
+  const rows = Object.keys(m).map(k => ({ k, n: m[k].length, avg: Math.round(m[k].filter(c => !c.pending).reduce((s, c) => s + (c.score || 0), 0) / Math.max(1, m[k].filter(c => !c.pending).length)), top: m[k].filter(c => (c.score || 0) >= 70).length }))
+    .sort((a, b) => b.n - a.n);
+  return `<div class="row tiny muted" style="gap:6px;margin-bottom:10px"><b style="color:var(--ink2)">By source:</b>${rows.map(r => `<span class="pill" title="${r.top} scored 70+">${esc(r.k)} · ${r.n} · avg ${r.avg}</span>`).join('')}</div>`;
+}
+let pendingBusy = false;
+async function scorePendingLoop(vid) {
+  if (pendingBusy) return; pendingBusy = true;
+  try {
+    for (let i = 0; i < 5; i++) {
+      const r = await api('scorePending', { vacancyId: vid, max: 5 });
+      const c = await api('listCandidates', { vacancyId: vid });
+      if (S.vacancy && S.vacancy.id === vid) { S.candidates = c; LS.set('cands_' + vid, c); if (!S.openId) { const y = window.scrollY; paintVacancy(); window.scrollTo(0, y); } }
+      if (r.scored) toast(`${r.scored} new application${r.scored > 1 ? 's' : ''} scored`);
+      if (!r.left || !r.scored) break;
+    }
+  } catch (e) { toast(e.message); } finally { pendingBusy = false; }
+}
+function applyBase() { return location.href.split('#')[0].split('?')[0].replace(/[^/]*$/, '') + 'apply.html'; }
+function applyLink(src, ref) {
+  const u = settings().url, m = u.match(/\/s\/([^/]+)\/exec/);
+  const q = new URLSearchParams();
+  q.set('v', S.vacancy.id);
+  if (m) q.set('s', m[1]); else q.set('b', u);
+  if (src) q.set('src', src);
+  if (ref) q.set('ref', ref);
+  return applyBase() + '?' + q.toString();
+}
+const CHANNELS = [
+  { id: 'naukri', name: 'Naukri', best: 'Experienced white-collar roles (accounts, sales, engineers). Paid listings; applications arrive by email and in Naukri RMS.', text: 'portalAd', url: 'https://recruit.naukri.com', how: 'gmail' },
+  { id: 'apna', name: 'Apna', best: 'Fast, local, entry-to-mid level hiring; candidates often call or chat directly.', text: 'simpleAd', url: 'https://employer.apna.co', how: 'link' },
+  { id: 'workindia', name: 'WorkIndia', best: 'Local and entry-level roles across Indian cities; quick responses.', text: 'simpleAd', url: 'https://www.workindia.in/pricing/', how: 'link' },
+  { id: 'jobhai', name: 'Jobhai', best: 'Local jobs in metros (back office, accounts assistants, logistics).', text: 'simpleAd', url: 'https://www.jobhai.com', how: 'link' },
+  { id: 'indeed', name: 'Indeed', best: 'Broad reach; free and sponsored listings; applications by email.', text: 'portalAd', url: 'https://employers.indeed.com', how: 'gmail' },
+  { id: 'linkedin', name: 'LinkedIn post', best: 'Your own network and their contacts — free and high trust.', text: 'linkedinPost', url: 'https://www.linkedin.com/feed/', how: 'link' },
+  { id: 'whatsapp', name: 'WhatsApp / Telegram groups', best: 'Commerce, Tally/GST and logistics groups; alumni and community groups.', text: 'whatsappPost', url: 'wa', how: 'link' },
+  { id: 'referral', name: 'Employee referrals', best: 'Usually the best-quality hires. Share with your team and partners.', text: 'referralMessage', url: '', how: 'link' },
+  { id: 'college', name: 'Colleges & institutes', best: 'Commerce colleges, Tally / GST institutes, ICAI study circles — good for junior roles.', text: 'simpleAd', url: '', how: 'link' },
+  { id: 'poster', name: 'Poster / QR code', best: 'Office notice board, events, trade shows — candidates scan and apply.', text: '', url: '', how: 'qr' }
+];
+function paintChannels() {
+  const v = S.vacancy, tb = $('#tabbody'); if (!tb) return;
+  const k = v.jobKit, ap = v.apply || { enabled: false, intro: '' };
+  const fill = (t, src) => String(t || '').replace(/\[APPLY_LINK\]/g, applyLink(src));
+  tb.innerHTML = `
+    <div class="tip">Every channel feeds the same pipeline: candidates apply through your link (tagged by channel) or the portal emails you their CV. Each application is scored automatically and shows its source.</div>
+    <div class="card">
+      <div class="row between"><label class="switch"><input type="checkbox" data-apl="enabled" ${ap.enabled ? 'checked' : ''}> Accept applications ${ap.enabled ? 'on' : 'off'}</label>${ap.enabled ? `<a class="btn sm" href="${esc(applyLink(''))}" target="_blank" rel="noopener">Preview apply page ↗</a>` : ''}</div>
+      <label class="f">Short intro shown on the apply page (optional)</label><textarea class="in" data-apl="intro" placeholder="Leave empty to use the ad kit's short description">${esc(ap.intro || '')}</textarea>
+      <div class="row" style="margin-top:12px"><button class="btn pri" data-act="saveApply">Save</button>${ap.enabled ? `<button class="btn" data-act="copy" data-text="${esc(applyLink(''))}">Copy apply link</button><button class="btn" data-act="qr" data-src="poster">QR code</button>` : '<span class="muted small">Turn on and save to get your apply link.</span>'}</div>
+    </div>
+
+    <div class="row between" style="margin:22px 0 8px"><h2 style="margin:0">Job ad kit</h2><button class="btn sm ${k ? '' : 'pri'}" data-act="buildKit">${k ? '↻ Rewrite ads' : '✨ Write the ads'}</button></div>
+    ${k ? `<details class="card" style="margin-bottom:12px"><summary style="cursor:pointer;font-weight:700">${esc(k.portalTitle)} — preview the full ad</summary><div class="code" style="margin-top:10px">${esc(fill(k.portalAd, ''))}</div><p class="small muted" style="margin-top:8px">Keywords for portals: ${esc((k.keywords || []).join(', '))}</p></details>` : '<div class="card empty" style="margin-bottom:12px"><b>No ads yet</b>Tap “Write the ads” — one tap writes the portal ad, a simple ad for Apna / WorkIndia / Jobhai, a WhatsApp post, a LinkedIn post and a referral message.</div>'}
+
+    <h2 style="margin:18px 0 8px">Where to post</h2>
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">${CHANNELS.map(c => {
+      const text = k && c.text ? fill(k[c.text], c.id) : '';
+      const link = applyLink(c.id);
+      const n = S.candidates.filter(x => { const ch = channelOf(x).toLowerCase(); return ch.indexOf(c.id) > -1 || ch.indexOf(c.name.split(' ')[0].toLowerCase()) > -1; }).length;
+      return `<div class="card"><div class="row between"><b>${esc(c.name)}</b>${n ? `<span class="pill g">${n} applied</span>` : ''}</div>
+        <p class="small muted" style="margin:6px 0 10px">${esc(c.best)}</p>
+        <div class="row" style="gap:6px">
+          ${text ? `<button class="btn sm" data-act="copy" data-text="${esc(text)}">Copy ${c.text === 'simpleAd' ? 'simple ad' : c.text === 'portalAd' ? 'ad' : 'message'}</button>` : ''}
+          ${ap.enabled ? (c.how === 'qr' ? `<button class="btn sm" data-act="qr" data-src="${c.id}">Show QR</button>` : `<button class="btn sm" data-act="copy" data-text="${esc(link)}">Copy ${esc(c.name.split(' ')[0])} link</button>`) : ''}
+          ${c.url === 'wa' && text ? `<a class="btn sm" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">Share on WhatsApp</a>` : c.url ? `<a class="btn sm" href="${esc(c.url)}" target="_blank" rel="noopener">Open ${esc(c.name.split(' ')[0])} ↗</a>` : ''}
+        </div>
+        ${c.how === 'gmail' ? '<p class="tiny muted" style="margin-top:8px">Applications come by email — set up Gmail import below. If the portal allows a link, add your apply link too.</p>' : ''}
+      </div>`; }).join('')}</div>
+
+    <h2 style="margin:22px 0 8px">Import applications from Gmail</h2>
+    <div class="card">
+      <p class="small muted">Portals email you each application with the CV attached. Give those emails a Gmail label and Talent Hub imports and scores them every hour, tagged with the portal name.</p>
+      <ol class="ol small" style="margin:10px 0">
+        <li>In Gmail, create a label, e.g. <b>Talent Hub Accounts</b>.</li>
+        <li>Search Gmail for the portal emails, e.g. <span class="code" style="display:inline;padding:2px 6px">from:(naukri.com OR indeed.com OR apna.co OR workindia.in OR jobhai.com) has:attachment</span> → <b>Show search options → Create filter → Apply the label</b>.</li>
+        <li>Type the same label name here and save.</li>
+      </ol>
+      <div class="row"><input class="in" style="flex:1;min-width:200px" data-imp="label" value="${esc(v.importLabel || '')}" placeholder="Gmail label name"><button class="btn pri" data-act="saveImport">Save</button><button class="btn" data-act="importNow" ${v.importLabel ? '' : 'disabled'}>Import now</button></div>
+      <p class="tiny muted" style="margin-top:8px">Imported emails get a <b>TH-imported</b> label so nothing is imported twice. Only PDF, Word and image attachments are read.</p>
+    </div>`;
+}
+let qrLib = null;
+function loadQr() {
+  if (window.qrcode) return Promise.resolve(window.qrcode);
+  if (!qrLib) qrLib = new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js'; s.onload = () => ok(window.qrcode); s.onerror = () => { qrLib = null; no(new Error('Could not load the QR maker — check internet')); }; document.head.appendChild(s); });
+  return qrLib;
+}
+
 /* ---------------- outreach helpers ---------------- */
 function ago(iso) { if (!iso) return ''; const d = Math.floor((Date.now() - new Date(iso)) / 864e5); return d <= 0 ? 'today' : d === 1 ? '1 day ago' : d + ' days ago'; }
 function liUrl(u) { u = String(u || ''); return u.replace(/^http:\/\//, 'https://'); }
 function readyCount() { return S.candidates.filter(c => c.outreach && c.outreach.state === 'ready').length; }
 function outreachBlock(c) {
-  const o = c.outreach; if (!o) return '';
-  const h = (o.history || []).map(x => `<div class="hist">• ${esc(x.kind === 'reply' ? 'Replied' : x.kind === 'skipped' ? 'Skipped' : x.kind === 'follow-up' ? 'Follow-up email' : x.kind === 'manual' ? 'Messaged on ' + x.channel : 'Email sent')} — ${fmtDate(x.at)}${x.by && x.kind !== 'reply' ? ' · ' + esc(x.by) : ''}</div>`).join('');
+  const o = c.outreach || {}; if (!c.outreach && !(c.profile && c.profile.email)) return '';
+  const h = (o.history || []).map(x => `<div class="hist">• ${esc(x.kind === 'reply' ? 'Replied' : x.kind === 'skipped' ? 'Skipped' : x.kind === 'queued' ? 'Added to approval queue' : x.kind === 'follow-up' ? 'Follow-up email' : x.kind === 'manual' ? 'Messaged on ' + x.channel : 'Email sent')} — ${fmtDate(x.at)}${x.by && x.kind !== 'reply' ? ' · ' + esc(x.by) : ''}</div>`).join('');
   const d = o.draft || {};
   return `<h3>Outreach</h3><div class="box">
     ${o.state === 'ready' ? `<div class="hist">Drafted and waiting for approval in the <a href="#/v/${esc(c.vacancyId)}/autopilot">Autopilot</a> tab.</div>` : ''}
-    ${o.state === 'below' ? '<div class="hist">Scored below the Autopilot threshold — not contacted.</div>' : ''}
+    ${o.state === 'below' || o.state === 'nocontact' || (!o.state && c.profile && (c.profile.email || c.profile.linkedinUrl)) ? `<div class="hist">${o.state === 'below' ? 'Scored below the Autopilot threshold — not contacted yet.' : o.state === 'nocontact' ? 'Good match, but no email found yet.' : ''}</div><button class="btn sm" data-act="queueOne" data-id="${esc(c.id)}">Add to approval queue</button>` : ''}
     ${h || (o.state === 'ready' || o.state === 'below' ? '' : '<div class="hist">No outreach yet.</div>')}
     ${o.error ? `<div class="err">${esc(o.error)}</div>` : ''}
     <div class="row" style="margin-top:8px;gap:6px">
@@ -535,7 +642,7 @@ async function loadAppSettings(force) {
 }
 function paintAutopilot() {
   const v = S.vacancy, tb = $('#tabbody'); if (!tb) return;
-  const ap = v.autopilot || { enabled: false, threshold: 60, perRun: 10 }, as = v.apolloSearch || { titles: [], notTitles: [], locations: [], seniorities: [], keywords: '' };
+  const ap = v.autopilot || { enabled: false, threshold: 60, perRun: 10 }, src = ap.sources || { apollo: true }, as = v.apolloSearch || { titles: [], notTitles: [], locations: [], seniorities: [], keywords: '' };
   const st = S.appSettings;
   if (!st) { tb.innerHTML = '<div class="empty"><div class="spin" style="margin:0 auto 10px"></div>Loading…</div>'; loadAppSettings().then(() => { if (S.tab === 'autopilot') paintAutopilot(); }, e => { tb.innerHTML = `<div class="err">${esc(e.message)}</div>`; }); return; }
   const ready = S.candidates.filter(c => c.outreach && c.outreach.state === 'ready').sort((a, b) => (b.score || 0) - (a.score || 0));
@@ -548,20 +655,30 @@ function paintAutopilot() {
     <div class="card">
       <div class="row between"><label class="switch"><input type="checkbox" data-ap="enabled" ${ap.enabled ? 'checked' : ''}> Autopilot ${ap.enabled ? 'on' : 'off'}</label>
         <span class="pill ${st.mode === 'auto' ? 'r' : 'g'}">${st.mode === 'auto' ? 'Sends automatically' : 'You approve each email'}</span></div>
-      <p class="muted small" style="margin:8px 0 4px">When on, every morning (~9 am) it searches Apollo, scores the best new profiles and drafts a personal email for each one that scores above the threshold. Replies and CVs are picked up every hour.</p>
+      <p class="muted small" style="margin:8px 0 4px">When on, every morning (~9 am) it searches the sources you tick, scores the best new profiles and drafts a personal email for each one above the threshold. Replies and CVs are picked up every hour.</p>
+      <label class="f">Search these sources</label>
+      <div class="row" style="gap:16px">
+        <label class="tog"><input type="checkbox" data-src="apollo" ${src.apollo ? 'checked' : ''}> Apollo ${st.hasApollo ? '' : '<span class="pill r">no key</span>'}</label>
+        <label class="tog"><input type="checkbox" data-src="linkedin" ${src.linkedin ? 'checked' : ''}> LinkedIn <span class="muted tiny">(via Apify)</span> ${st.hasApify ? '' : '<span class="pill r">no Apify token</span>'}</label>
+        <label class="tog"><input type="checkbox" data-src="workindia" ${src.workindia ? 'checked' : ''}> WorkIndia <span class="muted tiny">(via Apify)</span> ${st.hasApify ? '' : '<span class="pill r">no Apify token</span>'}</label>
+      </div>
+      <p class="tiny muted" style="margin-top:6px">LinkedIn: full profiles, and emails where Apify can find them. WorkIndia: candidate profiles; phone numbers are shown only after you unlock the candidate in your WorkIndia employer account.</p>
       <div class="kv" style="margin-top:8px">
         <div><label class="f">Contact if score ≥</label><input class="in" type="number" min="0" max="100" data-ap="threshold" value="${ap.threshold}"></div>
         <div><label class="f">New profiles per run</label><input class="in" type="number" min="1" max="25" data-ap="perRun" value="${ap.perRun}"></div>
       </div>
-      <div class="row" style="margin-top:14px"><button class="btn pri" data-act="saveAp">Save</button><button class="btn" data-act="runAp" ${st.hasApollo ? '' : 'disabled'}>Run now</button><span id="apmsg" class="small muted"></span></div>
-      ${lr ? `<div class="tip" style="margin-top:12px"><b>Last run ${fmtDate(lr.at)}:</b> ${esc(lr.message)}<br><span class="tiny">Apollo matches: ${lr.found} · new with email: ${lr.considered} · Apollo credits used: ${lr.credits}</span></div>` : ''}
+      <div class="row" style="margin-top:14px"><button class="btn pri" data-act="saveAp">Save</button><button class="btn" data-act="runAp" ${st.hasApollo || st.hasApify ? '' : 'disabled'}>Run now</button><span id="apmsg" class="small muted"></span></div>
+      ${v.pendingRuns && v.pendingRuns.length ? `<div class="warn row between" style="margin-top:12px"><span>Still searching: ${esc(v.pendingRuns.map(r => ({ linkedin: 'LinkedIn', workindia: 'WorkIndia' })[r.source] || r.source).join(', '))}. Results are collected automatically within the hour.</span><button class="btn sm" data-act="collectAp">Collect now</button></div>` : ''}
+      ${lr ? `<div class="tip" style="margin-top:12px"><b>Last run ${fmtDate(lr.at)}:</b> ${esc(lr.message)}${lr.sources ? `<br><span class="tiny">${Object.keys(lr.sources).filter(k => lr.sources[k]).map(k => { const x = lr.sources[k]; return k === 'apollo' ? `Apollo: ${x.found} matches, ${x.considered} new with email, ${x.added} added, ${x.credits} credits` : `${k === 'linkedin' ? 'LinkedIn' : 'WorkIndia'}: ${x.found} found, ${x.considered} new, ${x.added} added`; }).join(' · ')}</span>` : `<br><span class="tiny">Apollo matches: ${lr.found} · new with email: ${lr.considered} · Apollo credits used: ${lr.credits}</span>`}</div>` : ''}
       <div class="row" style="gap:14px;margin-top:10px"><span class="small"><b>${sentN}</b> contacted</span><span class="small"><b>${repN}</b> replied</span><span class="small"><b>${st.sentToday}</b>/${st.dailyCap} emails today</span><button class="btn sm ghost" data-act="checkReplies">Check replies now</button></div>
     </div>
 
     <div class="row between" style="margin:22px 0 8px"><h2 style="margin:0">Approve outreach (${ready.length})</h2>${ready.length > 1 ? `<button class="btn sm pri" data-act="sendAll">Send all ${ready.length} emails</button>` : ''}</div>
     ${ready.length ? ready.map(oqCard).join('') : '<div class="card empty"><b>Nothing waiting</b>New matches and their drafted emails appear here after each run.</div>'}
 
-    <h2 style="margin:22px 0 8px">Who to search for (Apollo)</h2>
+    ${noContactList()}
+    ${belowList()}
+    <h2 style="margin:22px 0 8px">Who to search for</h2>
     <div class="card">
       <div class="kv">
         <div><label class="f">Job titles (one per line)</label><textarea class="in" data-as="titles">${esc(as.titles.join('\n'))}</textarea></div>
@@ -570,8 +687,37 @@ function paintAutopilot() {
       </div>
       <div class="kv"><div><label class="f">Keyword (optional — narrows a lot)</label><input class="in" data-as="keywords" value="${esc(as.keywords)}"></div>
         <div><label class="f">Seniority (optional, comma separated)</label><input class="in" data-as="seniorities" value="${esc(as.seniorities.join(', '))}" placeholder="entry, senior"></div></div>
+      <p class="tiny muted" style="margin-top:6px">Used for Apollo, LinkedIn and WorkIndia. WorkIndia uses the city part of each location.</p>
       <div class="row" style="margin-top:14px"><button class="btn pri" data-act="saveAp">Save</button><button class="btn" data-act="suggestAs">✨ Suggest from scorecard</button></div>
+    </div>
+    ${gmailImportCard()}`;
+}
+function noContactList() {
+  const list = S.candidates.filter(c => c.outreach && c.outreach.state === 'nocontact').sort((a, b) => (b.score || 0) - (a.score || 0));
+  if (!list.length) return '';
+  return `<h2 style="margin:22px 0 4px">Good matches without email (${list.length})</h2><p class="muted small" style="margin-bottom:8px">They scored above your threshold, but no email was found. Message them on LinkedIn, or unlock their number in WorkIndia and add it with <b>Edit</b> on their page.</p>
+    <div class="list">${list.map(c => { const p = c.profile || {}; const wi = /WorkIndia/.test(c.source || '');
+      return `<div class="cand" data-act="openCand" data-id="${esc(c.id)}">${ring(c.score)}<div class="cm"><div class="cname">${esc(p.name || 'Unnamed')} <span class="pill">${esc(wi ? 'WorkIndia' : 'LinkedIn')}</span></div><div class="csub">${esc([p.currentTitle, p.currentCompany].filter(Boolean).join(' · '))}</div><div class="cmeta">${esc(p.location || '')}</div></div>
+      ${p.linkedinUrl ? `<button class="btn sm" data-act="liOpen" data-id="${esc(c.id)}">🔗 LinkedIn</button>` : ''}${wi ? `<a class="btn sm" href="https://www.workindia.in" target="_blank" rel="noopener" data-act="noop">Unlock ↗</a>` : ''}${S.manual[c.id] ? `<button class="btn sm pri" data-act="markManual" data-id="${esc(c.id)}">✓ Sent</button>` : ''}</div>`; }).join('')}</div>`;
+}
+function gmailImportCard() {
+  const v = S.vacancy;
+  return `<h2 style="margin:22px 0 8px">Import CVs from Gmail</h2>
+    <div class="card">
+      <p class="small muted">If Naukri, Indeed or WorkIndia email you CVs (applications, Resdex downloads, alerts), label those emails in Gmail and Talent Hub imports and scores the attached CVs every hour, tagged with the portal name.</p>
+      <ol class="ol small" style="margin:10px 0">
+        <li>In Gmail, create a label, e.g. <b>Talent Hub Accounts</b>.</li>
+        <li>Search <span class="code" style="display:inline;padding:2px 6px">from:(naukri.com OR indeed.com OR workindia.in OR apna.co) has:attachment</span> → <b>Show search options → Create filter → Apply the label</b>.</li>
+        <li>Type the same label name here and save.</li>
+      </ol>
+      <div class="row"><input class="in" style="flex:1;min-width:200px" data-imp="label" value="${esc(v.importLabel || '')}" placeholder="Gmail label name"><button class="btn pri" data-act="saveImport">Save</button><button class="btn" data-act="importNow" ${v.importLabel ? '' : 'disabled'}>Import now</button></div>
     </div>`;
+}
+function belowList() {
+  const below = S.candidates.filter(c => c.outreach && c.outreach.state === 'below').sort((a, b) => (b.score || 0) - (a.score || 0));
+  if (!below.length) return '';
+  return `<h2 style="margin:22px 0 4px">Below threshold (${below.length})</h2><p class="muted small" style="margin-bottom:8px">Found and scored, but under ${S.vacancy.autopilot ? S.vacancy.autopilot.threshold : 60}. Database profiles are thinner than CVs, so check the good ones and add them to the queue.</p>
+    <div class="list">${below.map(c => { const p = c.profile || {}; return `<div class="cand" data-act="openCand" data-id="${esc(c.id)}">${ring(c.score)}<div class="cm"><div class="cname">${esc(p.name || 'Unnamed')}</div><div class="csub">${esc([p.currentTitle, p.currentCompany].filter(Boolean).join(' · '))}</div><div class="cmeta">${esc(p.location || '')}</div></div><button class="btn sm" data-act="queueOne" data-id="${esc(c.id)}">Queue</button></div>`; }).join('')}</div>`;
 }
 function oqCard(c) {
   const p = c.profile || {}, d = (c.outreach || {}).draft || {}, f = c.flags || {};
@@ -596,6 +742,7 @@ function readApForm() {
   const v = JSON.parse(JSON.stringify(S.vacancy));
   v.autopilot = v.autopilot || {};
   document.querySelectorAll('[data-ap]').forEach(el => { v.autopilot[el.dataset.ap] = el.type === 'checkbox' ? el.checked : Number(el.value); });
+  if (document.querySelector('[data-src]')) { v.autopilot.sources = {}; document.querySelectorAll('[data-src]').forEach(el => { v.autopilot.sources[el.dataset.src] = el.checked; }); }
   v.apolloSearch = v.apolloSearch || {};
   document.querySelectorAll('[data-as]').forEach(el => {
     const k = el.dataset.as;
@@ -741,8 +888,9 @@ function paintOutreachSettings() {
     <select class="in" data-os="mode"><option value="approve" ${s.mode === 'approve' ? 'selected' : ''}>I approve every email (recommended)</option><option value="auto" ${s.mode === 'auto' ? 'selected' : ''}>Send automatically when score ≥ threshold</option></select>
     <div class="kv">${f('dailyCap', 'Max emails per day', '', 'number')}${f('followUpDays', 'Follow-up after (days, 0 = off)', '', 'number')}${f('retentionDays', 'Delete non-responders after (days)', '', 'number')}</div>
     <label class="tog" style="margin-top:12px"><input type="checkbox" data-os="preferPersonalEmail" ${s.preferPersonalEmail ? 'checked' : ''}> Prefer personal email over work email</label>
+    <div class="kv"><div><label class="f">LinkedIn search mode (Apify)</label><select class="in" data-os="linkedinMode">${['Full + email search ($12 per 1k)', 'Full ($8 per 1k)', 'Short ($4 per 1k)'].map(m => `<option ${s.linkedinMode === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>${f('apifyMaxUsdPerRun', 'Max Apify spend per run (USD)', '', 'number')}</div>
     <div class="row" style="margin-top:16px"><button class="btn pri" data-act="saveOs">Save outreach settings</button><span id="os_msg" class="small"></span></div>
-    <p class="tiny muted" style="margin-top:10px">${s.hasApollo ? '✓ Apollo key found.' : '⚠️ No Apollo key — add APOLLO_API_KEY in Apps Script.'} Emails sent today: ${s.sentToday}.</p>`;
+    <p class="tiny muted" style="margin-top:10px">${s.hasApollo ? '✓ Apollo key found.' : '⚠️ No Apollo key — add APOLLO_API_KEY in Apps Script.'} ${s.hasApify ? '✓ Apify token found.' : '⚠️ No Apify token — add APIFY_TOKEN in Apps Script for LinkedIn / WorkIndia.'} Emails sent today: ${s.sentToday}.</p>`;
 }
 
 /* ---------------- modal ---------------- */
@@ -869,6 +1017,56 @@ const ACT = {
       try { replaceCand(await api('sendOutreach', { id: card.dataset.oq, email: g('email'), subject: g('subject'), body: g('body') })); ok++; } catch (e) { bad = e.message; if (/limit/i.test(bad)) break; }
     }
     S.appSettings = null; await loadAppSettings().catch(() => {}); paintVacancy(); toast(`${ok} sent${bad ? ' — stopped: ' + bad : ''}`, 5000);
+  },
+  noop() {},
+  async collectAp(el) {
+    el.disabled = true; el.textContent = 'Collecting…';
+    try {
+      const r = await api('collectApify', { vacancyId: S.vacancy.id });
+      const [v, c] = await Promise.all([api('getVacancy', { id: S.vacancy.id }), api('listCandidates', { vacancyId: S.vacancy.id })]);
+      S.vacancy = v; S.candidates = c; paintVacancy();
+      const x = r[0] || { collected: 0, stillRunning: 0, added: 0 };
+      toast(x.stillRunning ? `Still running — ${x.added} added so far` : `Collected: ${x.added} new profile${x.added === 1 ? '' : 's'}`, 4000);
+    } catch (e) { toast(e.message); el.disabled = false; el.textContent = 'Collect now'; }
+  },
+  async saveApply(el) {
+    const v = JSON.parse(JSON.stringify(S.vacancy));
+    v.apply = { enabled: $('[data-apl=enabled]').checked, intro: $('[data-apl=intro]').value.trim() };
+    el.disabled = true;
+    try { S.vacancy = await api('saveVacancy', { vacancy: v }); paintVacancy(); toast(v.apply.enabled ? 'Apply page is live' : 'Applications closed'); } catch (e) { toast(e.message); el.disabled = false; }
+  },
+  async buildKit(el) {
+    el.disabled = true; el.textContent = 'Writing ads… (~30 s)';
+    try { S.vacancy = await api('buildJobKit', { id: S.vacancy.id }); paintVacancy(); toast('Ads ready — copy them per channel'); } catch (e) { toast(e.message); el.disabled = false; el.textContent = '✨ Write the ads'; }
+  },
+  async saveImport(el) {
+    const v = JSON.parse(JSON.stringify(S.vacancy)); v.importLabel = $('[data-imp=label]').value.trim();
+    el.disabled = true;
+    try { S.vacancy = await api('saveVacancy', { vacancy: v }); paintVacancy(); toast(v.importLabel ? 'Saved — imports run every hour' : 'Gmail import off'); } catch (e) { toast(e.message); el.disabled = false; }
+  },
+  async importNow(el) {
+    el.disabled = true; el.textContent = 'Importing…';
+    try {
+      const r = await api('importGmail', { vacancyId: S.vacancy.id });
+      S.candidates = await api('listCandidates', { vacancyId: S.vacancy.id }); paintVacancy();
+      toast(`${r.imported} CV${r.imported === 1 ? '' : 's'} imported from ${r.threads} email thread${r.threads === 1 ? '' : 's'}` + (r.imported ? ' — scoring now' : ''), 4000);
+      if (r.imported) scorePendingLoop(S.vacancy.id);
+    } catch (e) { toast(e.message, 5000); el.disabled = false; el.textContent = 'Import now'; }
+  },
+  async qr(el) {
+    try {
+      const q = await loadQr(), link = applyLink(el.dataset.src || 'poster');
+      const qr = q(0, 'M'); qr.addData(link); qr.make();
+      const svg = qr.createSvgTag({ cellSize: 8, margin: 4, scalable: true });
+      const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      openModal(`<div class="row between"><h2 style="margin:0">Scan to apply</h2><button class="btn sm" data-act="closeModal">Close</button></div>
+        <div style="max-width:320px;margin:14px auto">${svg}</div><p class="center small muted" style="text-align:center">${esc(S.vacancy.title)} · ${esc(S.vacancy.location)}</p>
+        <div class="row" style="justify-content:center;margin-top:10px"><a class="btn pri" href="${url}" download="apply-qr.svg">Download QR</a><button class="btn" data-act="copy" data-text="${esc(link)}">Copy link</button></div>`, true);
+    } catch (e) { toast(e.message); }
+  },
+  async queueOne(el, e) {
+    e.stopPropagation(); el.disabled = true; el.textContent = 'Drafting…';
+    try { replaceCand(await api('queueOutreach', { id: el.dataset.id })); S.openId ? paintDrawer() : paintVacancy(); toast('Added to the approval queue (Autopilot tab)'); } catch (er) { toast(er.message); el.disabled = false; el.textContent = 'Queue'; }
   },
   async skipOne(el) { try { replaceCand(await api('skipOutreach', { id: el.dataset.id })); paintVacancy(); } catch (e) { toast(e.message); } },
   liOpen(el) {
